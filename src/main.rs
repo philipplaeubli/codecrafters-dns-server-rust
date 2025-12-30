@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use std::net::UdpSocket;
 
 use bytes::BytesMut;
@@ -7,9 +6,9 @@ struct Header {
     id: u16,    // packet identifier, response packets must reply with the same id (UDP)
     qr: bool,   // query / response -> query (0) or response (1)
     opcode: u8, // operation code -> query (0), inverse query (1), status request (2)
-    aa: bool,
-    tc: bool,
-    rd: bool,
+    aa: u8,
+    tc: u8,
+    rd: u8,
 }
 
 fn main() {
@@ -36,14 +35,54 @@ fn main() {
                 let arcount: u16 = 0;
                 response.extend_from_slice(&identifier.to_be_bytes());
 
-                // prepare the bit flags (bit packing like it's 1971)
+                // prepare the bit flags (bit packing like it's 1992)
+
+                // This is the spec (of the first byte)
+                //    +---+---------------+---+---+---+
+                //    |QR |     OPCODE    |AA |TC |RD |
+                //    +---+---+---+---+---+---+---+---+
+                //    | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+                //    +---+---+---+---+---+---+---+---+
+
+                // bit operations example: QR (1 Bit) = 1:
+                //    +---+---+---+---+---+---+---+---+
+                //    | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |  qr = 1
+                //    +---+---+---+---+---+---+---+---+
+                // -> left shift by 7 bits to it's place
+                //    +---+---------------+---+---+---+
+                //    |QR |     OPCODE    |AA |TC |RD |
+                //    +---+---+---+---+---+---+---+---+
+                //    | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |  qr = 1
+                //    +---+---+---+---+---+---+---+---+
+
+                // bit operations example: OPCODE (4 Bits) = 15:
+                //    +---+---+---+---+---+---+---+---+
+                //    | 0 | 0 | 0 | 0 | 1 | 1 | 1 | 1 |  opcode = 15
+                //    +---+---+---+---+---+---+---+---+
+                // -> left shift by 3 bits to it's place
+                //    +---+---------------+---+---+---+
+                //    |QR |     OPCODE    |AA |TC |RD |
+                //    +---+---+---+---+---+---+---+---+
+                //    | 0 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  qr = 1
+                //    +---+---+---+---+---+---+---+---+
+                //
+                //
+                // Then we combine/pack the two bytes into one byte with a bitwise OR operation
+                //    +---+---+---+---+---+---+---+---+
+                //    | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |  = qr=1
+                //    +---+---+---+---+---+---+---+---+
+                // OR | 0 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  = opcode=15
+                //    +---+---+---+---+---+---+---+---+
+                //    |QR |     OPCODE    |AA |TC |RD |
+                //  = | 1 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  = everything where it needs to be
+                //    +---+---+---+---+---+---+---+---+
 
                 // first flag byte:
                 // qr is only one bit, so we shift it to the left by 7 bits
                 // opcode is four bits, so we shift it to the left by 3 bits
                 // aa is one bit, so we shift it to the left by 2 bits
                 // tc is one bit, so we shift it to the left by 1 bit
-                // rd is one bit, so we shift it to the left by 0 bits
+                // rd is one bit and we have one bit left, so no need to shift.
                 // -> filled the whole first byte (8 bits) with all values!
                 let first_flag_byte = (qr << 7) | (opcode << 3) | (aa << 2) | (tc << 1) | rd;
 
