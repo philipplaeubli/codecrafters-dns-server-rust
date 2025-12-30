@@ -3,7 +3,7 @@ use std::net::UdpSocket;
 use bytes::BytesMut;
 
 #[derive(Default, Debug)]
-struct Header {
+struct HeaderSection {
     id: u16,    // packet identifier, response packets must reply with the same id (UDP)
     qr: u8,     // query / response -> query (0) or response (1)
     opcode: u8, // operation code -> query (0), inverse query (1), status request (2)
@@ -14,27 +14,65 @@ struct Header {
     z: u8,
     rcode: u8,
     qdcount: u16, // number of questions
-    ancount: u16,
+    ancount: u16, // number of answers
     nscount: u16,
     arcount: u16,
 }
 
-struct Question {
+struct QuestionSection {
     labels: Vec<String>,
     qtype: u16,
     qclass: u16,
 }
-impl Question {
-    pub fn encode(&self, buffer: &mut BytesMut) {
-        // encode the length of the domain name
-        //
 
-        for label in &self.labels {
-            buffer.extend_from_slice(&[label.len() as u8]);
-            buffer.extend_from_slice(&label.as_bytes());
+struct ResourceRecord {
+    name: Vec<String>,
+    rtype: u16,
+    rclass: u16,
+    ttl: u32,
+    rlength: u16,
+    rdata: Vec<u8>,
+}
+
+struct AnswerSection {
+    records: Vec<ResourceRecord>,
+}
+
+fn encode_labels(buffer: &mut BytesMut, labels: &[String]) {
+    for label in labels {
+        buffer.extend_from_slice(&[label.len() as u8]);
+        buffer.extend_from_slice(&label.as_bytes());
+    }
+    // append a null byte to terminate the label
+    buffer.extend_from_slice(&[0]);
+}
+
+impl ResourceRecord {
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        encode_labels(buffer, &self.name);
+
+        // encode the resource record type, class, TTL, and length
+        buffer.extend_from_slice(&self.rtype.to_be_bytes());
+        buffer.extend_from_slice(&self.rclass.to_be_bytes());
+        buffer.extend_from_slice(&self.ttl.to_be_bytes());
+        buffer.extend_from_slice(&self.rlength.to_be_bytes());
+
+        // encode the resource record data
+        buffer.extend_from_slice(&self.rdata);
+    }
+}
+
+impl AnswerSection {
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        for record in &self.records {
+            record.encode(buffer);
         }
-        // append a null byte to terminate the domain name
-        buffer.extend_from_slice(&[0]);
+    }
+}
+
+impl QuestionSection {
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        encode_labels(buffer, &self.labels);
 
         // encode the question type and class
         buffer.extend_from_slice(&self.qtype.to_be_bytes());
@@ -42,7 +80,7 @@ impl Question {
     }
 }
 
-impl Header {
+impl HeaderSection {
     pub fn new() -> Self {
         Self::default()
     }
@@ -131,25 +169,38 @@ fn main() {
                 println!("Received {} bytes from {}", size, source);
                 let mut response = BytesMut::new();
                 let domain_name = "codecrafters.io";
-
-                let question = Question {
-                    labels: domain_name
-                        .split('.')
-                        .map(|label| label.to_string())
-                        .collect(),
+                let labels: Vec<String> = domain_name
+                    .split('.')
+                    .map(|label| label.to_string())
+                    .collect();
+                let question = QuestionSection {
+                    labels: labels.clone(),
                     qtype: 1,
                     qclass: 1,
                 };
 
-                let mut header = Header::new();
+                let mut header = HeaderSection::new();
                 header.id = 1234;
                 header.qr = 1;
                 header.qdcount = 1;
+                header.ancount = 1;
+
+                let answer_section = AnswerSection {
+                    records: vec![ResourceRecord {
+                        name: labels.clone(),
+                        rtype: 1,
+                        rclass: 1,
+                        ttl: 3600,
+                        rdata: vec![192, 168, 1, 1],
+                        rlength: 4,
+                    }],
+                };
 
                 header.encode(&mut response);
 
                 // encode the question
                 question.encode(&mut response);
+                answer_section.encode(&mut response);
 
                 udp_socket
                     .send_to(&response, source)
