@@ -41,7 +41,7 @@ struct AnswerSection {
 fn encode_labels(buffer: &mut BytesMut, labels: &[String]) {
     for label in labels {
         buffer.extend_from_slice(&[label.len() as u8]);
-        buffer.extend_from_slice(&label.as_bytes());
+        buffer.extend_from_slice(label.as_bytes());
     }
     // append a null byte to terminate the label
     buffer.extend_from_slice(&[0]);
@@ -157,6 +157,28 @@ impl HeaderSection {
 
         println!("header length: {:?}", buffer.len());
     }
+
+    fn decode(buf: &[u8]) -> HeaderSection {
+        let id = u16::from_be_bytes([buf[0], buf[1]]);
+        let first_flag_byte = &buf[2];
+        // alright, bit operatiosn again!
+        // First we need to shift the opcode back to the right by 3 bits
+        // Afterwards we "mask" the bits, as we are only interested in the last four bits -> Mask == AND , our mask is 0x0F -> 00001111
+        let opcode = (first_flag_byte >> 3) & 0x0F;
+        println!("opcode: {:?}", opcode);
+        // rd, no shifting needed, and as it is only one bit, our bitmask is 00000001 (0x01 in hex)
+        let rd = first_flag_byte & 0x01;
+        let mut result = HeaderSection::new();
+        result.id = id;
+        result.opcode = opcode;
+        result.rd = rd;
+        if opcode == 0 {
+            result.rcode = 0;
+        } else {
+            result.rcode = 4;
+        }
+        result
+    }
 }
 
 fn main() {
@@ -167,6 +189,9 @@ fn main() {
         match udp_socket.recv_from(&mut buf) {
             Ok((size, source)) => {
                 println!("Received {} bytes from {}", size, source);
+
+                let incoming_header_data = HeaderSection::decode(&buf[..12]);
+
                 let mut response = BytesMut::new();
                 let domain_name = "codecrafters.io";
                 let labels: Vec<String> = domain_name
@@ -180,8 +205,11 @@ fn main() {
                 };
 
                 let mut header = HeaderSection::new();
-                header.id = 1234;
+                header.id = incoming_header_data.id;
                 header.qr = 1;
+                header.opcode = incoming_header_data.opcode;
+                header.rd = incoming_header_data.rd;
+                header.rcode = incoming_header_data.rcode;
                 header.qdcount = 1;
                 header.ancount = 1;
 
