@@ -13,10 +13,33 @@ struct Header {
     ra: u8,
     z: u8,
     rcode: u8,
-    qdcount: u16,
+    qdcount: u16, // number of questions
     ancount: u16,
     nscount: u16,
     arcount: u16,
+}
+
+struct Question {
+    labels: Vec<String>,
+    qtype: u16,
+    qclass: u16,
+}
+impl Question {
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        // encode the length of the domain name
+        //
+
+        for label in &self.labels {
+            buffer.extend_from_slice(&[label.len() as u8]);
+            buffer.extend_from_slice(&label.as_bytes());
+        }
+        // append a null byte to terminate the domain name
+        buffer.extend_from_slice(&[0]);
+
+        // encode the question type and class
+        buffer.extend_from_slice(&self.qtype.to_be_bytes());
+        buffer.extend_from_slice(&self.qclass.to_be_bytes());
+    }
 }
 
 impl Header {
@@ -37,8 +60,8 @@ impl Header {
         //    +---+---+---+---+---+---+---+---+
         //    | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
         //    +---+---+---+---+---+---+---+---+
-
-        // bit operations example: QR (1 Bit) = 1:
+        //
+        // bit operation example: QR (1 Bit) = 1:
         //    +---+---+---+---+---+---+---+---+
         //    | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |  qr = 1
         //    +---+---+---+---+---+---+---+---+
@@ -48,8 +71,8 @@ impl Header {
         //    +---+---+---+---+---+---+---+---+
         //    | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |  qr = 1
         //    +---+---+---+---+---+---+---+---+
-
-        // bit operations example: OPCODE (4 Bits) = 15:
+        //
+        // bit operation example: OPCODE (4 Bits) = 15:
         //    +---+---+---+---+---+---+---+---+
         //    | 0 | 0 | 0 | 0 | 1 | 1 | 1 | 1 |  opcode = 15
         //    +---+---+---+---+---+---+---+---+
@@ -68,7 +91,7 @@ impl Header {
         // OR | 0 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  = opcode=15
         //    +---+---+---+---+---+---+---+---+
         //    |QR |     OPCODE    |AA |TC |RD |
-        //  = | 1 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  = everything where it needs to be
+        //  = | 1 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  = first two flags where they need to be
         //    +---+---+---+---+---+---+---+---+
 
         // first flag byte:
@@ -113,8 +136,18 @@ fn main() {
                 let mut header = Header::new();
                 header.id = 1234;
                 header.qr = 1;
+                header.qdcount = 1;
 
-                let response = header.encode();
+                let mut response = header.encode();
+
+                let question = Question {
+                    labels: vec!["codecrafters".to_string(), "io".to_string()],
+                    qtype: 1,
+                    qclass: 1,
+                };
+
+                // encode the question
+                question.encode(&mut response);
 
                 udp_socket
                     .send_to(&response, source)
