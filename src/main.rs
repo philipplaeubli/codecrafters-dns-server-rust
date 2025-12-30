@@ -47,9 +47,7 @@ impl Header {
         Self::default()
     }
 
-    pub fn encode(&self) -> BytesMut {
-        let mut buffer = BytesMut::new();
-
+    pub fn encode(&self, buffer: &mut BytesMut) {
         buffer.extend_from_slice(&self.id.to_be_bytes());
 
         // prepare the bit flags (bit packing like it's 1992)
@@ -120,7 +118,6 @@ impl Header {
         buffer.extend_from_slice(&self.arcount.to_be_bytes());
 
         println!("header length: {:?}", buffer.len());
-        buffer
     }
 }
 
@@ -132,19 +129,24 @@ fn main() {
         match udp_socket.recv_from(&mut buf) {
             Ok((size, source)) => {
                 println!("Received {} bytes from {}", size, source);
+                let mut response = BytesMut::new();
+                let domain_name = "codecrafters.io";
+
+                let question = Question {
+                    labels: domain_name
+                        .split('.')
+                        .map(|label| label.to_string())
+                        .collect(),
+                    qtype: 1,
+                    qclass: 1,
+                };
 
                 let mut header = Header::new();
                 header.id = 1234;
                 header.qr = 1;
                 header.qdcount = 1;
 
-                let mut response = header.encode();
-
-                let question = Question {
-                    labels: vec!["codecrafters".to_string(), "io".to_string()],
-                    qtype: 1,
-                    qclass: 1,
-                };
+                header.encode(&mut response);
 
                 // encode the question
                 question.encode(&mut response);
