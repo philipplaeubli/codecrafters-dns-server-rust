@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use bytes::{Buf, BytesMut};
 
 #[derive(Default, Debug)]
@@ -19,13 +21,13 @@ pub struct HeaderSection {
 
 #[derive(Debug)]
 pub struct QuestionSection {
-    pub labels: Vec<String>,
+    pub labels: Vec<LabelInformation>,
     pub qtype: u16,
     pub qclass: u16,
 }
 
 pub struct ResourceRecord {
-    pub name: Vec<String>,
+    pub name: Vec<LabelInformation>,
     pub rtype: u16,
     pub rclass: u16,
     pub ttl: u32,
@@ -179,34 +181,92 @@ impl HeaderSection {
     }
 }
 
-fn encode_labels(buffer: &mut BytesMut, labels: &[String]) {
-    for label in labels {
-        buffer.extend_from_slice(&[label.len() as u8]);
-        buffer.extend_from_slice(label.as_bytes());
+fn encode_labels(buffer: &mut BytesMut, labels: &[LabelInformation]) {
+    for label_info in labels {
+        buffer.extend_from_slice(&[label_info.label.len() as u8]);
+        buffer.extend_from_slice(label_info.label.as_bytes());
     }
     // append a null byte to terminate the label
     buffer.extend_from_slice(&[0]);
 }
-
-pub fn read_labels(buffer: &mut BytesMut) -> Vec<String> {
-    let mut labels = Vec::new();
-
-    while buffer[0] != 0 {
-        let label_length = buffer[0] as usize;
-        let label = String::from_utf8_lossy(&buffer[1..label_length + 1]).to_string();
-        labels.push(label);
-        buffer.advance(1 + label_length);
-    }
-    labels
+#[derive(Debug)]
+pub struct QuestionResponse {
+    pub question: QuestionSection,
+    pub offset: usize,
 }
+#[derive(Debug, Clone)]
+pub struct LabelInformation {
+    pub offset: usize,
+    pub label: String,
+}
+pub fn read_question(
+    buffer: &mut BytesMut,
+    mut offset: usize,
+    lookup: &mut HashMap<usize, Vec<LabelInformation>>,
+) -> QuestionResponse {
+    let mut labels: Vec<LabelInformation> = Vec::new();
 
-pub fn read_question(buffer: &mut BytesMut) -> QuestionSection {
-    let labels = read_labels(buffer);
-    let qtype = 1; // buffer.get_u16();
-    let qclass = 1; //buffer.get_u16();
-    QuestionSection {
+    loop {
+        let label_length = buffer[0];
+
+        if label_length == 0x00 {
+            buffer.advance(1);
+            offset += 1;
+            break;
+        }
+
+        let first_two_bits = label_length & 0b1100_0000;
+        let is_pointer = first_two_bits == 0b1100_0000;
+
+        if is_pointer {
+            let pointer_address = u16::from_be_bytes([buffer[0] & 0b0011_1111, buffer[1]]) as usize;
+            println!("Pointer address: {}", pointer_address);
+
+            // Get the chain from the pointer and add it to our labels
+            let pointer_labels = lookup.get(&pointer_address).unwrap().clone();
+            labels.extend(pointer_labels);
+
+            buffer.advance(2);
+            offset += 2;
+            break;
+        } else {
+            let label =
+                String::from_utf8_lossy(&buffer[1..(label_length as usize) + 1]).to_string();
+
+            labels.push(LabelInformation { offset, label });
+
+            let advance = 1 + (label_length as usize);
+            buffer.advance(advance);
+            offset += advance;
+        }
+    }
+
+    // populate the lookup - store the TAIL from each offset
+    for (i, label_info) in labels.iter().enumerate() {
+        let label_offset = label_info.offset;
+        if !lookup.contains_key(&label_offset) {
+            lookup.insert(label_offset, labels[i..].to_vec());
+            println!(
+                "inserted at offset {} labels {}",
+                label_offset,
+                labels[i..]
+                    .iter()
+                    .map(|f| f.label.clone())
+                    .collect::<Vec<String>>()
+                    .join(" >> ")
+            );
+        }
+    }
+
+    let qtype = buffer.get_u16();
+    offset += 2;
+    let qclass = buffer.get_u16();
+    offset += 2;
+
+    let question = QuestionSection {
         labels,
         qtype,
         qclass,
-    }
+    };
+    QuestionResponse { question, offset }
 }
