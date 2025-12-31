@@ -1,0 +1,212 @@
+use bytes::{Buf, BytesMut};
+
+#[derive(Default, Debug)]
+pub struct HeaderSection {
+    pub id: u16,    // packet identifier, response packets must reply with the same id (UDP)
+    pub qr: u8,     // query / response -> query (0) or response (1)
+    pub opcode: u8, // operation code -> query (0), inverse query (1), status request (2)
+    pub aa: u8,
+    pub tc: u8,
+    pub rd: u8,
+    pub ra: u8,
+    pub z: u8,
+    pub rcode: u8,
+    pub qdcount: u16, // number of questions
+    pub ancount: u16, // number of answers
+    pub nscount: u16,
+    pub arcount: u16,
+}
+
+#[derive(Debug)]
+pub struct QuestionSection {
+    pub labels: Vec<String>,
+    pub qtype: u16,
+    pub qclass: u16,
+}
+
+pub struct ResourceRecord {
+    pub name: Vec<String>,
+    pub rtype: u16,
+    pub rclass: u16,
+    pub ttl: u32,
+    pub rlength: u16,
+    pub rdata: Vec<u8>,
+}
+
+pub struct AnswerSection {
+    pub records: Vec<ResourceRecord>,
+}
+
+impl ResourceRecord {
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        encode_labels(buffer, &self.name);
+
+        // encode the resource record type, class, TTL, and length
+        buffer.extend_from_slice(&self.rtype.to_be_bytes());
+        buffer.extend_from_slice(&self.rclass.to_be_bytes());
+        buffer.extend_from_slice(&self.ttl.to_be_bytes());
+        buffer.extend_from_slice(&self.rlength.to_be_bytes());
+
+        // encode the resource record data
+        buffer.extend_from_slice(&self.rdata);
+    }
+}
+
+impl AnswerSection {
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        for record in &self.records {
+            record.encode(buffer);
+        }
+    }
+}
+
+impl QuestionSection {
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        encode_labels(buffer, &self.labels);
+
+        // encode the question type and class
+        buffer.extend_from_slice(&self.qtype.to_be_bytes());
+        buffer.extend_from_slice(&self.qclass.to_be_bytes());
+    }
+}
+
+impl HeaderSection {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn encode(&self, buffer: &mut BytesMut) {
+        buffer.extend_from_slice(&self.id.to_be_bytes());
+
+        // prepare the bit flags (bit packing like it's 1992)
+
+        // This is the spec (of the first byte)
+        //    +---+---------------+---+---+---+
+        //    |QR |     OPCODE    |AA |TC |RD |
+        //    +---+---+---+---+---+---+---+---+
+        //    | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+        //    +---+---+---+---+---+---+---+---+
+        //
+        // bit operation example: QR (1 Bit) = 1:
+        //    +---+---+---+---+---+---+---+---+
+        //    | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |  qr = 1
+        //    +---+---+---+---+---+---+---+---+
+        // -> left shift by 7 bits to it's place
+        //    +---+---------------+---+---+---+
+        //    |QR |     OPCODE    |AA |TC |RD |
+        //    +---+---+---+---+---+---+---+---+
+        //    | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |  qr = 1
+        //    +---+---+---+---+---+---+---+---+
+        //
+        // bit operation example: OPCODE (4 Bits) = 15:
+        //    +---+---+---+---+---+---+---+---+
+        //    | 0 | 0 | 0 | 0 | 1 | 1 | 1 | 1 |  opcode = 15
+        //    +---+---+---+---+---+---+---+---+
+        // -> left shift by 3 bits to it's place
+        //    +---+---------------+---+---+---+
+        //    |QR |     OPCODE    |AA |TC |RD |
+        //    +---+---+---+---+---+---+---+---+
+        //    | 0 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  qr = 1
+        //    +---+---+---+---+---+---+---+---+
+        //
+        //
+        // Then we combine/pack the two bytes into one byte with a bitwise OR operation
+        //    +---+---+---+---+---+---+---+---+
+        //    | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |  = qr=1
+        //    +---+---+---+---+---+---+---+---+
+        // OR | 0 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  = opcode=15
+        //    +---+---+---+---+---+---+---+---+
+        //    |QR |     OPCODE    |AA |TC |RD |
+        //  = | 1 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |  = first two flags where they need to be
+        //    +---+---+---+---+---+---+---+---+
+
+        // first flag byte:
+        // qr is only one bit, so we shift it to the left by 7 bits
+        // opcode is four bits, so we shift it to the left by 3 bits
+        // aa is one bit, so we shift it to the left by 2 bits
+        // tc is one bit, so we shift it to the left by 1 bit
+        // rd is one bit and we have one bit left, so no need to shift.
+        // -> filled the whole first byte (8 bits) with all values!
+        let first_flag_byte =
+            (self.qr << 7) | (self.opcode << 3) | (self.aa << 2) | (self.tc << 1) | self.rd;
+
+        // second flag byte:
+        // ra is one bit, so we shift it to the left by 7 bits
+        // z is three bits, so we shift it to the left by 4 bits
+        // rcode is four bits, as we have four bits left, no need to shift.
+        // -> filled the whole second byte (8 bits) with all values!
+        let second_flag_byte = (self.ra << 7) | (self.z << 4) | self.rcode;
+
+        buffer.extend_from_slice(&[first_flag_byte]);
+        buffer.extend_from_slice(&[second_flag_byte]);
+
+        buffer.extend_from_slice(&self.qdcount.to_be_bytes());
+        buffer.extend_from_slice(&self.ancount.to_be_bytes());
+        buffer.extend_from_slice(&self.nscount.to_be_bytes());
+        buffer.extend_from_slice(&self.arcount.to_be_bytes());
+
+        println!("header length: {:?}", buffer.len());
+    }
+
+    pub fn decode(buf: &mut BytesMut) -> HeaderSection {
+        let id = buf.get_u16();
+
+        let first_flag_byte = buf.get_u8();
+        let _second_flag_byte = buf.get_u8();
+        let qd_section = buf.get_u16();
+        let _an_section = buf.get_u16();
+        let _rr_count = buf.get_u16();
+        let _arr_count = buf.get_u16();
+
+        // alright, bit operations again!
+        // First we need to shift the opcode back to the right by 3 bits
+        // Afterwards we "mask" the bits, as we are only interested in the last four bits -> Mask == AND , our mask is 0x0F -> 00001111
+        let opcode = (first_flag_byte >> 3) & 0x0F;
+        // rd, no shifting needed, and as it is only one bit, our bitmask is 00000001 (0x01 in hex)
+        let rd = first_flag_byte & 0x01;
+
+        let mut result = HeaderSection::new();
+        result.id = id;
+        result.opcode = opcode;
+        result.rd = rd;
+        result.qdcount = qd_section;
+        if opcode == 0 {
+            result.rcode = 0;
+        } else {
+            result.rcode = 4;
+        }
+        result
+    }
+}
+
+fn encode_labels(buffer: &mut BytesMut, labels: &[String]) {
+    for label in labels {
+        buffer.extend_from_slice(&[label.len() as u8]);
+        buffer.extend_from_slice(label.as_bytes());
+    }
+    // append a null byte to terminate the label
+    buffer.extend_from_slice(&[0]);
+}
+
+pub fn read_labels(buffer: &mut BytesMut) -> Vec<String> {
+    let mut labels = Vec::new();
+
+    while buffer[0] != 0 {
+        let label_length = buffer[0] as usize;
+        let label = String::from_utf8_lossy(&buffer[1..label_length + 1]).to_string();
+        labels.push(label);
+        buffer.advance(1 + label_length);
+    }
+    labels
+}
+
+pub fn read_question(buffer: &mut BytesMut) -> QuestionSection {
+    let labels = read_labels(buffer);
+    let qtype = 1; // buffer.get_u16();
+    let qclass = 1; //buffer.get_u16();
+    QuestionSection {
+        labels,
+        qtype,
+        qclass,
+    }
+}
