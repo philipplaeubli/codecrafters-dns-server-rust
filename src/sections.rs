@@ -146,8 +146,6 @@ impl HeaderSection {
         buffer.extend_from_slice(&self.ancount.to_be_bytes());
         buffer.extend_from_slice(&self.nscount.to_be_bytes());
         buffer.extend_from_slice(&self.arcount.to_be_bytes());
-
-        println!("header length: {:?}", buffer.len());
     }
 
     pub fn decode(buf: &mut BytesMut) -> HeaderSection {

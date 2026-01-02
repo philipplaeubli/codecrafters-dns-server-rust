@@ -58,14 +58,9 @@ fn main() {
 
                         // Receive response
                         let mut response_buffer = BytesMut::zeroed(512);
-                        let (recv_size, _) = udp_socket
+                        let (_, _) = udp_socket
                             .recv_from(&mut response_buffer)
                             .expect("Failed to receive");
-
-                        println!(
-                            "Received {} bytes from forwarder for question {}",
-                            recv_size, i
-                        );
 
                         // Decode and collect answers
                         let response = DNSMessage::decode(&mut response_buffer);
