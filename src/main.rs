@@ -22,7 +22,6 @@ fn main() {
         match udp_socket.recv_from(&mut input_buffer) {
             Ok((size, source)) => {
                 println!("Received {} bytes from {}", size, source);
-                let original_packet = input_buffer[..size].to_vec();
                 let mut message = DNSMessage::decode(&mut input_buffer);
 
                 if let Some(faddress) = forwarding_address.as_ref() {

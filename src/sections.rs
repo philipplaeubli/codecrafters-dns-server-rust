@@ -267,17 +267,9 @@ fn read_labels(
     // populate the lookup - store the TAIL from each offset
     for (i, label_info) in labels.iter().enumerate() {
         let label_offset = label_info.offset;
-        if !lookup.contains_key(&label_offset) {
-            lookup.insert(label_offset, labels[i..].to_vec());
-            println!(
-                "inserted at offset {} labels {}",
-                label_offset,
-                labels[i..]
-                    .iter()
-                    .map(|f| f.label.clone())
-                    .collect::<Vec<String>>()
-                    .join(" >> ")
-            );
+
+        if let std::collections::hash_map::Entry::Vacant(e) = lookup.entry(label_offset) {
+            e.insert(labels[i..].to_vec());
         }
     }
     labels
@@ -347,39 +339,35 @@ impl DNSMessage {
             questions.push(q.question);
         }
         let mut answers = Vec::new();
-        println!("Parsing Answer Section with an count of {}", header.ancount);
         for _ in 0..header.ancount {
-            let labels = read_labels(buffer, &mut buffer_position, &mut label_lookup);
-            println!("Parsed Labels for Answer Section: {:?}", labels);
-            let answer_type = buffer.get_u16();
-            let answer_class = buffer.get_u16();
-            let answer_ttl = buffer.get_u32();
-            let answer_len = buffer.get_u16();
+            let name = read_labels(buffer, &mut buffer_position, &mut label_lookup);
+            let rtype = buffer.get_u16();
+            let rclass = buffer.get_u16();
+            let ttl = buffer.get_u32();
+            let rlength = buffer.get_u16();
             buffer_position += 14;
 
-            // Read the actual RDATA (e.g., 4 bytes for an A record = IPv4 address)
-            let mut rdata = vec![0u8; answer_len as usize];
-            rdata.copy_from_slice(&buffer[..answer_len as usize]);
-            buffer.advance(answer_len as usize);
-            buffer_position += answer_len as usize;
-
-            println!("Parsed RDATA: {:?}", rdata);
+            // Read the actual RDATA
+            let mut rdata = vec![0u8; rlength as usize];
+            rdata.copy_from_slice(&buffer[..rlength as usize]);
+            buffer.advance(rlength as usize);
+            buffer_position += rlength as usize;
 
             answers.push(AnswerSection {
                 records: vec![ResourceRecord {
-                    name: labels,
-                    rtype: answer_type,
-                    rclass: answer_class,
-                    ttl: answer_ttl,
-                    rdata: rdata,
-                    rlength: answer_len,
+                    name,
+                    rtype,
+                    rclass,
+                    ttl,
+                    rdata,
+                    rlength,
                 }],
             });
         }
         DNSMessage {
             header,
             questions,
-            answers: answers,
+            answers,
         }
     }
     pub fn encode_query(&self) -> BytesMut {
