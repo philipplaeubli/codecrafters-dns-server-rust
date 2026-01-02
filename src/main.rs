@@ -1,13 +1,20 @@
-use std::{collections::HashMap, net::UdpSocket, str::Bytes};
+use std::{env, net::UdpSocket};
 
-use bytes::{Buf, BytesMut};
+use bytes::BytesMut;
 
-use crate::sections::{
-    AnswerSection, HeaderSection, LabelInformation, ResourceRecord, read_question,
-};
+use crate::sections::{AnswerSection, DNSMessage, HeaderSection};
 mod sections;
 
 fn main() {
+    let args: Vec<String> = env::args().collect();
+
+    let forwarding_address: Option<String> = if args.contains(&"--resolver".to_string()) {
+        let addr = args.get(2).unwrap().to_string();
+        println!("Forwarding DNS requests to {}", &addr);
+        Some(addr)
+    } else {
+        None
+    };
     let udp_socket = UdpSocket::bind("127.0.0.1:2053").expect("Failed to bind to address");
     let mut input_buffer = BytesMut::zeroed(512);
 
@@ -15,63 +22,89 @@ fn main() {
         match udp_socket.recv_from(&mut input_buffer) {
             Ok((size, source)) => {
                 println!("Received {} bytes from {}", size, source);
-                let mut label_lookup: HashMap<usize, Vec<LabelInformation>> = HashMap::new();
+                let original_packet = input_buffer[..size].to_vec();
+                let mut message = DNSMessage::decode(&mut input_buffer);
 
-                let incoming_header_data = HeaderSection::decode(&mut input_buffer);
-                let mut questions = Vec::new();
+                if let Some(faddress) = forwarding_address.as_ref() {
+                    let mut all_answers: Vec<AnswerSection> = Vec::new();
 
-                let mut buffer_position = 12;
-                for _ in 0..incoming_header_data.qdcount {
-                    let q = read_question(&mut input_buffer, buffer_position, &mut label_lookup);
+                    // Send each question as a separate request
+                    for (i, question) in message.questions.iter().enumerate() {
+                        // Build a single-question DNS packet
+                        let single_query = DNSMessage {
+                            header: HeaderSection {
+                                id: message.header.id + i as u16, // Unique ID for each
+                                qr: 0,                            // This is a query
+                                opcode: message.header.opcode,
+                                aa: 0,
+                                tc: 0,
+                                rd: message.header.rd,
+                                ra: 0,
+                                z: 0,
+                                rcode: 0,
+                                qdcount: 1, // Only one question!
+                                ancount: 0,
+                                nscount: 0,
+                                arcount: 0,
+                            },
+                            questions: vec![question.clone()],
+                            answers: vec![],
+                        };
 
-                    buffer_position = q.offset;
-                    questions.push(q.question);
-                }
-                println!("parsed {} questions: {:?}", questions.len(), questions);
+                        // Encode and send
+                        let query_packet = single_query.encode_query();
+                        udp_socket
+                            .send_to(&query_packet, faddress)
+                            .expect("Failed to forward");
 
-                let mut output_buffer = BytesMut::new();
+                        // Receive response
+                        let mut response_buffer = BytesMut::zeroed(512);
+                        let (recv_size, _) = udp_socket
+                            .recv_from(&mut response_buffer)
+                            .expect("Failed to receive");
 
-                let mut header = HeaderSection::new();
-                header.id = incoming_header_data.id;
-                header.qr = 1;
-                header.opcode = incoming_header_data.opcode;
-                header.rd = incoming_header_data.rd;
-                header.rcode = incoming_header_data.rcode;
-                header.qdcount = incoming_header_data.qdcount;
-                header.ancount = questions.len() as u16;
+                        println!(
+                            "Received {} bytes from forwarder for question {}",
+                            recv_size, i
+                        );
 
-                header.encode(&mut output_buffer);
+                        // Decode and collect answers
+                        let response = DNSMessage::decode(&mut response_buffer);
+                        all_answers.extend(response.answers);
+                    }
 
-                for question in &questions {
-                    question.encode(&mut output_buffer);
-                }
-
-                for question in &questions {
-                    let answer_section = AnswerSection {
-                        records: vec![ResourceRecord {
-                            name: question
-                                .labels
-                                .iter()
-                                .map(|label_info| {
-                                    let label = label_info.label.clone();
-                                    let offset = label_info.offset;
-
-                                    LabelInformation { label, offset }
-                                })
-                                .collect(),
-                            rtype: 1,
-                            rclass: 1,
-                            ttl: 3600,
-                            rdata: vec![192, 168, 1, 1],
-                            rlength: 4,
-                        }],
+                    //  merged response
+                    let mut final_response = DNSMessage {
+                        header: HeaderSection {
+                            id: message.header.id, // Original ID from tester
+                            qr: 1,                 // This is a response
+                            opcode: message.header.opcode,
+                            aa: 0,
+                            tc: 0,
+                            rd: message.header.rd,
+                            ra: 0,
+                            z: 0,
+                            rcode: 4,
+                            qdcount: message.questions.len() as u16,
+                            ancount: 0, // Will be set in encode
+                            nscount: 0,
+                            arcount: 0,
+                        },
+                        questions: message.questions.clone(),
+                        answers: all_answers,
                     };
-                    answer_section.encode(&mut output_buffer);
-                }
 
-                udp_socket
-                    .send_to(&output_buffer, source)
-                    .expect("Failed to send response");
+                    let response_buffer = final_response.encode(false);
+                    udp_socket
+                        .send_to(&response_buffer, source)
+                        .expect("Failed to send response");
+                } else {
+                    let output_buffer = message.encode(true);
+                    udp_socket
+                        .send_to(&output_buffer, source)
+                        .expect("Failed to send response");
+                }
+                input_buffer = BytesMut::zeroed(512);
             }
             Err(e) => {
                 eprintln!("Error receiving data: {}", e);

@@ -19,7 +19,7 @@ pub struct HeaderSection {
     pub arcount: u16,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct QuestionSection {
     pub labels: Vec<LabelInformation>,
     pub qtype: u16,
@@ -155,8 +155,8 @@ impl HeaderSection {
 
         let first_flag_byte = buf.get_u8();
         let _second_flag_byte = buf.get_u8();
-        let qd_section = buf.get_u16();
-        let _an_section = buf.get_u16();
+        let qdcount = buf.get_u16();
+        let ancount = buf.get_u16();
         let _rr_count = buf.get_u16();
         let _arr_count = buf.get_u16();
 
@@ -171,7 +171,8 @@ impl HeaderSection {
         result.id = id;
         result.opcode = opcode;
         result.rd = rd;
-        result.qdcount = qd_section;
+        result.qdcount = qdcount;
+        result.ancount = ancount;
         if opcode == 0 {
             result.rcode = 0;
         } else {
@@ -204,14 +205,34 @@ pub fn read_question(
     mut offset: usize,
     lookup: &mut HashMap<usize, Vec<LabelInformation>>,
 ) -> QuestionResponse {
-    let mut labels: Vec<LabelInformation> = Vec::new();
+    let labels: Vec<LabelInformation> = read_labels(buffer, &mut offset, lookup);
+
+    let qtype = buffer.get_u16();
+    offset += 2;
+    let qclass = buffer.get_u16();
+    offset += 2;
+
+    let question = QuestionSection {
+        labels,
+        qtype,
+        qclass,
+    };
+    QuestionResponse { question, offset }
+}
+
+fn read_labels(
+    buffer: &mut BytesMut,
+    offset: &mut usize,
+    lookup: &mut HashMap<usize, Vec<LabelInformation>>,
+) -> Vec<LabelInformation> {
+    let mut labels = Vec::new();
 
     loop {
         let label_length = buffer[0];
 
         if label_length == 0x00 {
             buffer.advance(1);
-            offset += 1;
+            *offset += 1;
             break;
         }
 
@@ -227,20 +248,22 @@ pub fn read_question(
             labels.extend(pointer_labels);
 
             buffer.advance(2);
-            offset += 2;
+            *offset += 2;
             break;
         } else {
             let label =
                 String::from_utf8_lossy(&buffer[1..(label_length as usize) + 1]).to_string();
 
-            labels.push(LabelInformation { offset, label });
+            labels.push(LabelInformation {
+                offset: *offset,
+                label,
+            });
 
             let advance = 1 + (label_length as usize);
             buffer.advance(advance);
-            offset += advance;
+            *offset += advance;
         }
     }
-
     // populate the lookup - store the TAIL from each offset
     for (i, label_info) in labels.iter().enumerate() {
         let label_offset = label_info.offset;
@@ -257,16 +280,118 @@ pub fn read_question(
             );
         }
     }
+    labels
+}
 
-    let qtype = buffer.get_u16();
-    offset += 2;
-    let qclass = buffer.get_u16();
-    offset += 2;
+pub struct DNSMessage {
+    pub header: HeaderSection,
+    pub questions: Vec<QuestionSection>,
+    pub answers: Vec<AnswerSection>,
+}
 
-    let question = QuestionSection {
-        labels,
-        qtype,
-        qclass,
-    };
-    QuestionResponse { question, offset }
+impl DNSMessage {
+    pub fn encode(&mut self, fake_answer: bool) -> BytesMut {
+        let mut buffer = BytesMut::new();
+
+        self.header.qr = 1;
+
+        self.header.ancount = self.questions.len() as u16;
+
+        self.header.encode(&mut buffer);
+
+        for question in &self.questions {
+            question.encode(&mut buffer);
+        }
+
+        if fake_answer {
+            for question in &self.questions {
+                let answer_section = AnswerSection {
+                    records: vec![ResourceRecord {
+                        name: question
+                            .labels
+                            .iter()
+                            .map(|label_info| {
+                                let label = label_info.label.clone();
+                                let offset = label_info.offset;
+
+                                LabelInformation { label, offset }
+                            })
+                            .collect(),
+                        rtype: 1,
+                        rclass: 1,
+                        ttl: 3600,
+                        rdata: vec![192, 168, 1, 1],
+                        rlength: 4,
+                    }],
+                };
+                answer_section.encode(&mut buffer);
+            }
+        } else {
+            for answer in &self.answers {
+                answer.encode(&mut buffer);
+            }
+        }
+        buffer
+    }
+
+    pub fn decode(buffer: &mut BytesMut) -> Self {
+        let header = HeaderSection::decode(buffer);
+        let mut label_lookup: HashMap<usize, Vec<LabelInformation>> = HashMap::new();
+
+        let mut questions = Vec::new();
+        let mut buffer_position = 12;
+        for _ in 0..header.qdcount {
+            let q = read_question(buffer, buffer_position, &mut label_lookup);
+
+            buffer_position = q.offset;
+            questions.push(q.question);
+        }
+        let mut answers = Vec::new();
+        println!("Parsing Answer Section with an count of {}", header.ancount);
+        for _ in 0..header.ancount {
+            let labels = read_labels(buffer, &mut buffer_position, &mut label_lookup);
+            println!("Parsed Labels for Answer Section: {:?}", labels);
+            let answer_type = buffer.get_u16();
+            let answer_class = buffer.get_u16();
+            let answer_ttl = buffer.get_u32();
+            let answer_len = buffer.get_u16();
+            buffer_position += 14;
+
+            // Read the actual RDATA (e.g., 4 bytes for an A record = IPv4 address)
+            let mut rdata = vec![0u8; answer_len as usize];
+            rdata.copy_from_slice(&buffer[..answer_len as usize]);
+            buffer.advance(answer_len as usize);
+            buffer_position += answer_len as usize;
+
+            println!("Parsed RDATA: {:?}", rdata);
+
+            answers.push(AnswerSection {
+                records: vec![ResourceRecord {
+                    name: labels,
+                    rtype: answer_type,
+                    rclass: answer_class,
+                    ttl: answer_ttl,
+                    rdata: rdata,
+                    rlength: answer_len,
+                }],
+            });
+        }
+        DNSMessage {
+            header,
+            questions,
+            answers: answers,
+        }
+    }
+    pub fn encode_query(&self) -> BytesMut {
+        let mut buffer = BytesMut::new();
+
+        // Encode header (don't modify qr - keep it as 0 for query)
+        self.header.encode(&mut buffer);
+
+        for question in &self.questions {
+            question.encode(&mut buffer);
+        }
+
+        buffer
+    }
 }
